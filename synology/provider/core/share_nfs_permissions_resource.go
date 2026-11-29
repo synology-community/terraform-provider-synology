@@ -248,8 +248,9 @@ func (p *ShareNFSPermissionsResource) Schema(
 				},
 			},
 			"rules": schema.ListNestedAttribute{
-				MarkdownDescription: "NFS rules of the shared folder, in DSM's order. " +
-					"Order matters when clients overlap: an NFS client gets the first rule it matches.",
+				MarkdownDescription: "NFS rules of the shared folder, in the order DSM lists them. " +
+					"Reordering them is a change. Which rule applies to a client that matches " +
+					"several is decided by the NFS server, which prefers a single host over a network.",
 				Required: true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{

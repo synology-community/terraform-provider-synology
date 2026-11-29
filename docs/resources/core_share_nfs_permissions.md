@@ -15,21 +15,21 @@ The resource is authoritative: DSM saves the whole rule list at once, so applyin
 ## Example Usage
 
 ```terraform
-# DSM applies the first rule a client matches, so list specific clients
-# before the networks that contain them.
+# Omitted rule fields take the defaults of DSM's "new rule" dialog
+# (read/write, no root squash, asynchronous, AUTH_SYS).
 resource "synology_core_share_nfs_permissions" "media" {
   share = "media"
 
   rules = [
     {
       client      = "192.0.2.10"
-      privilege   = "ro"
-      root_squash = "guest"
-      async       = false
+      root_squash = "admin"
     },
     {
       client      = "192.0.2.0/24"
-      root_squash = "all_admin"
+      privilege   = "ro"
+      root_squash = "all_guest"
+      async       = false
     },
   ]
 }
@@ -40,7 +40,7 @@ resource "synology_core_share_nfs_permissions" "media" {
 
 ### Required
 
-- `rules` (Attributes List) NFS rules of the shared folder, in DSM's order. Order matters when clients overlap: an NFS client gets the first rule it matches. (see [below for nested schema](#nestedatt--rules))
+- `rules` (Attributes List) NFS rules of the shared folder, in the order DSM lists them. Reordering them is a change. Which rule applies to a client that matches several is decided by the NFS server, which prefers a single host over a network. (see [below for nested schema](#nestedatt--rules))
 - `share` (String) Name of the shared folder.
 
 <a id="nestedatt--rules"></a>
