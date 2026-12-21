@@ -332,3 +332,31 @@ func TestWeekDayString(t *testing.T) {
 		t.Errorf("weekDayString = %q, want \"1,2,3,4,5\"", got)
 	}
 }
+
+func TestTaskWindow(t *testing.T) {
+	for spec, last := range map[string]int64{"10 * * * *": 23, "10 0/1 * * *": 23, "0 0/4 * * *": 20, "30 0/4 * * *": 20, "*/15 * * * *": 23, "30 */6 * * *": 18, "17 3 * * *": -1} {
+		got, e := parseSchedule(spec)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if last < 0 {
+			if got.LastWorkHour != nil {
+				t.Fatal(spec)
+			}
+			continue
+		}
+		if got.LastWorkHour == nil || *got.LastWorkHour != last || intervalDrift(got, got) {
+			t.Fatal(spec)
+		}
+		remote := got
+		remote.RepeatDate = 0
+		if intervalDrift(got, remote) {
+			t.Fatal("DSM daily normalization", spec)
+		}
+		zero := int64(0)
+		remote.LastWorkHour = &zero
+		if !intervalDrift(got, remote) {
+			t.Fatal(spec)
+		}
+	}
+}

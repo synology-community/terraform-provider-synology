@@ -17,7 +17,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/synology-community/go-synology"
+	"github.com/synology-community/go-synology/pkg/api"
 	"github.com/synology-community/go-synology/pkg/api/core"
+	"github.com/synology-community/go-synology/pkg/api/core/methods"
 	"github.com/synology-community/terraform-provider-synology/synology/util"
 )
 
@@ -47,7 +49,8 @@ func NewTaskResource() resource.Resource {
 }
 
 type TaskResource struct {
-	client core.Api
+	client    core.Api
+	transport api.Api
 }
 
 // Create implements resource.Resource.
@@ -138,39 +141,11 @@ func (p *TaskResource) Update(
 		return
 	}
 
-	resp.Diagnostics.Append(
-		resp.State.SetAttribute(ctx, path.Root("notify_enable"), plan.NotifyEnable)...,
-	)
-	resp.Diagnostics.Append(
-		resp.State.SetAttribute(ctx, path.Root("notify_if_error"), plan.NotifyIfError)...,
-	)
-	resp.Diagnostics.Append(
-		resp.State.SetAttribute(ctx, path.Root("notify_mail"), plan.NotifyMail)...,
-	)
-	// PLAT-522: unconditional, unlike the neighbouring attributes below.
-	// resp.State starts out equal to the prior state (not the plan), so any
-	// attribute left unwritten here keeps its old value; Terraform then sees
-	// the apply's actual new value diverge from what the provider reported
-	// and fails with an inconsistent-result error. Guarding this on
-	// plan != state would still be correct, but unconditional is simpler and
-	// costs nothing.
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("enable"), plan.Enable)...)
-
-	if plan.Run.ValueBool() != state.Run.ValueBool() {
-		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("run"), plan.Run)...)
-	}
-
-	if plan.When.ValueString() != state.When.ValueString() {
-		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("when"), plan.When)...)
-	}
-
-	if plan.Name.ValueString() != state.Name.ValueString() {
-		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), plan.Name)...)
-	}
-
-	if (!plan.Service.IsNull() && !plan.Service.IsUnknown()) &&
-		(plan.Service.ValueString() != state.Service.ValueString()) {
-		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("service"), plan.Service)...)
+	// Preserve the computed ID and persist every successfully submitted attribute.
+	plan.ID = state.ID
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
 	if plan.Run.ValueBool() && plan.When.ValueString() == "upgrade" {
@@ -241,9 +216,14 @@ func (p *TaskResource) Read(
 	}
 
 	taskID := data.ID.ValueInt64()
-	task, err := p.client.TaskGet(ctx, taskID)
+	// The SDK TaskResult omits schedule. Decode it from the same TaskGet response.
+	type detail struct {
+		core.TaskResult
+		Schedule *core.TaskSchedule `json:"schedule"`
+	}
+	task, err := api.Get[detail](p.transport, ctx, &core.TaskGetRequest{ID: taskID}, methods.TaskGet)
 	if err != nil {
-		resp.State.RemoveResource(ctx)
+		resp.Diagnostics.AddError("Failed to read DSM task", err.Error())
 		return
 	}
 
@@ -254,6 +234,16 @@ func (p *TaskResource) Read(
 	// affects marshalling, not unmarshalling, so it does not suppress a
 	// `false` value read back here.
 	data.Enable = types.BoolValue(task.Enable)
+	if spec := data.Schedule.ValueString(); spec != "" {
+		if want, e := parseSchedule(spec); e == nil && want.LastWorkHour != nil {
+			if task.Schedule == nil || task.Schedule.LastWorkHour == nil {
+				resp.Diagnostics.AddWarning("Missing DSM schedule window", fmt.Sprintf("Cannot verify task %d end hour", taskID))
+			} else if intervalDrift(want, *task.Schedule) {
+				// A truncated window has no equivalent supported cron. Force reconciliation.
+				data.Schedule = types.StringNull()
+			}
+		}
+	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
@@ -323,6 +313,7 @@ func (p *TaskResource) Schema(
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString(""),
+			},
 			"enable": schema.BoolAttribute{
 				MarkdownDescription: "Whether the task's schedule is enabled in DSM. DSM only " +
 					"writes a crontab row for enabled tasks, so a disabled task never fires " +
@@ -400,6 +391,7 @@ func (f *TaskResource) Configure(
 	}
 
 	f.client = client.CoreAPI()
+	f.transport = client
 }
 
 func (p *TaskResource) ImportState(
@@ -553,7 +545,28 @@ func weekDayString(values []int64) string {
 	return cronFieldString(values)
 }
 
-func parseSchedule(c string) (res core.TaskSchedule, err error) {
+func intervalDrift(want, got core.TaskSchedule) bool {
+	// DSM 7 can return repeat_date=0 for daily tasks even when sent 1001.
+	return want.Hour != got.Hour || want.Minute != got.Minute ||
+		want.RepeatHour != got.RepeatHour || want.RepeatMin != got.RepeatMin ||
+		(got.RepeatDate != 0 && want.RepeatDate != got.RepeatDate) ||
+		(want.RepeatDate == dsmRepeatWeekly && want.WeekDay != got.WeekDay) ||
+		(want.LastWorkHour != nil && (got.LastWorkHour == nil || *want.LastWorkHour != *got.LastWorkHour))
+}
+
+func parseSchedule(c string) (core.TaskSchedule, error) {
+	t, err := parseScheduleFields(c)
+	if err == nil && (t.RepeatHour > 0 || t.RepeatMin > 0) {
+		last := int64(23)
+		if t.RepeatHour > 0 {
+			last = t.Hour + (23-t.Hour)/t.RepeatHour*t.RepeatHour
+		}
+		t.LastWorkHour = &last
+	}
+	return t, err
+}
+
+func parseScheduleFields(c string) (res core.TaskSchedule, err error) {
 	if c == "" {
 		return
 	}
