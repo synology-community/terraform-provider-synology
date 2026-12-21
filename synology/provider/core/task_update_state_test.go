@@ -65,6 +65,13 @@ func TestUpdate_WritesEnableToState(t *testing.T) {
 	}
 	planned := prior
 	planned.Enable = types.BoolValue(false)
+	planned.ID = types.Int64Unknown()
+	planned.NotifyEnable = types.BoolValue(true)
+	planned.NotifyIfError = types.BoolValue(true)
+	planned.NotifyMail = types.StringValue("test@example.org")
+	planned.Script = types.StringValue("echo test")
+	planned.User = types.StringValue("other")
+	planned.Schedule = types.StringValue("10 * * * *")
 
 	state := tfsdk.State{Schema: schemaResp.Schema}
 	if diags := state.Set(ctx, &prior); diags.HasError() {
@@ -96,6 +103,12 @@ func TestUpdate_WritesEnableToState(t *testing.T) {
 		t.Fatalf("resp.State.Get() diagnostics: %s", diags)
 	}
 
+	if !got.NotifyEnable.Equal(planned.NotifyEnable) || !got.NotifyIfError.Equal(planned.NotifyIfError) || !got.NotifyMail.Equal(planned.NotifyMail) {
+		t.Fatal("notification fields differ from submitted plan")
+	}
+	if !got.ID.Equal(prior.ID) || !got.Schedule.Equal(planned.Schedule) || !got.Script.Equal(planned.Script) || !got.User.Equal(planned.User) {
+		t.Fatal("updated task state differs from submitted plan")
+	}
 	if got.Enable.ValueBool() {
 		t.Errorf(
 			"resp.State enable = true, want false (the planned value); Update() must write "+
